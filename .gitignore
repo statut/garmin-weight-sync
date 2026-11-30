@@ -1,0 +1,10 @@
+# Secrets and runtime state: never commit these
+credentials.env
+*.env
+!credentials.env.example
+data/
+
+# Python / macOS clutter
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,87 @@
+# Renpho -> Garmin Connect weight sync for Unraid (Python version)
+#
+# Everything lives in RGS_DIR (default /mnt/user/appdata/renpho-garmin-sync):
+#   build/             sync image (Dockerfile, rgs.py, requirements.txt)
+#   egress/            allowlist proxy image
+#   credentials.env    your logins (chmod 600, owner 99:100)
+#   data/              Garmin login token, list of synced readings, upload log
+#
+# Network layout: the sync container is on an internal network with no route to
+# the internet. Its only way out is the "egress" proxy, which forwards HTTPS to
+# cloud.renpho.com and four Garmin hosts (see egress/allowlist) and refuses
+# everything else. No ports are published to your LAN.
+
+name: renpho-garmin-sync
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  logging:
+    driver: json-file
+    options:
+      max-size: "1m"
+      max-file: "3"
+
+services:
+  renpho-garmin-sync:
+    <<: *hardening
+    build:
+      context: ${RGS_DIR:-/mnt/user/appdata/renpho-garmin-sync}/build
+      pull: true                        # refresh the Python base image on every (re)build
+    image: local/renpho-garmin-sync:python-1
+    container_name: renpho-garmin-sync
+    restart: unless-stopped
+    init: true
+    user: "99:100"                      # Unraid nobody:users
+    environment:
+      SYNC_INTERVAL_MINUTES: ${SYNC_INTERVAL_MINUTES:-360}  # every 6 hours
+      DRY_RUN: ${DRY_RUN:-false}                           # true = list new readings, upload nothing
+      SYNC_SINCE: ${SYNC_SINCE:-}                          # e.g. 2026-01-01 = ignore older readings
+      RGS_DEBUG: ${RGS_DEBUG:-}                            # 1 = full error traces in the log
+      HTTPS_PROXY: http://egress:8888
+      https_proxy: http://egress:8888
+      HTTP_PROXY: http://egress:8888
+      http_proxy: http://egress:8888
+      NO_PROXY: ""
+      no_proxy: ""
+    secrets:
+      - rgs_credentials
+    volumes:
+      - ${RGS_DIR:-/mnt/user/appdata/renpho-garmin-sync}/data:/data
+    tmpfs:
+      - /tmp:size=16m,mode=1777,nosuid,nodev
+    networks:
+      - rgs_internal
+    depends_on:
+      - egress
+    mem_limit: 256m
+    pids_limit: 64
+    labels:
+      net.unraid.docker.shell: sh       # Docker tab -> Console opens a shell (for the Garmin MFA step)
+
+  egress:
+    <<: *hardening
+    build:
+      context: ${RGS_DIR:-/mnt/user/appdata/renpho-garmin-sync}/egress
+      pull: true                        # refresh the Alpine base image on every (re)build
+    image: local/renpho-garmin-sync-egress:python-1
+    container_name: renpho-garmin-sync-egress
+    restart: unless-stopped
+    networks:
+      - rgs_internal
+      - rgs_outbound
+    mem_limit: 64m
+    pids_limit: 32
+
+networks:
+  rgs_internal:
+    internal: true                      # no internet route at all
+  rgs_outbound:
+    driver: bridge                      # only the proxy is attached here
+
+secrets:
+  rgs_credentials:
+    file: ${RGS_DIR:-/mnt/user/appdata/renpho-garmin-sync}/credentials.env
